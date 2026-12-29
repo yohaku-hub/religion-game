@@ -41,9 +41,6 @@ const WAR_GENERAL_VOTE_WEIGHT = numEnv('WAR_GENERAL_VOTE_WEIGHT', 2, 1, 10); // 
 
 // ---------- シーズン制・合併設定（環境変数で調整可） ----------
 const SEASON_MS = numEnv('SEASON_MS', 30 * 86_400_000, 1_000, 365 * 86_400_000); // シーズン期間（既定30日）
-const SEASON_UNIFICATION_MIN_POPULATION = numEnv('SEASON_UNIFICATION_MIN_POPULATION', 10, 1, 100_000);
-// ↑ 過半数による即統一勝利が有効になる最低人口（既定10人）。
-//   人口が少ない序盤に「1人で宗教を興しただけで100%」となって即終了しないための下限。
 const MERGER_PROPOSAL_TTL_MS = numEnv('MERGER_PROPOSAL_TTL_MS', 7 * 86_400_000, 1_000, 365 * 86_400_000); // 合併提案の有効期間（既定7日）
 
 // ---------- 聖地育成・教理の深化設定 ----------
@@ -75,15 +72,15 @@ const WAR_ACTION_LABEL = { attack: '攻撃', defend: '防御', pray: '祈り', d
 // 教主が信者に役職を任命・変更・剥奪（一般信者に戻す）できる。教主自体は任命対象外。
 const ROLES = {
   leader:     { label: '教主',     voteWeight: 1,
-                permissions: ['役職の任命・変更・剥奪', '入信承認', '招待（勧誘）', '宣戦布告', '宗教バナー設定', '戦争投票1票（同票時は教主の票を優先）'] },
+                permissions: ['役職の任命・変更・剥奪', '入信承認', '招待（勧誘）', '加入をかけた勝負の提案', '宣戦布告', '宗教バナー設定', '戦争投票1票（同票時は教主の票を優先）'] },
   executive:  { label: '幹部',     voteWeight: 1,
-                permissions: ['入信承認', '招待（勧誘）', '宣戦布告', '戦争投票1票'] },
+                permissions: ['入信承認', '招待（勧誘）', '加入をかけた勝負の提案', '宣戦布告', '戦争投票1票'] },
   missionary: { label: '布教師',   voteWeight: 1,
-                permissions: ['招待（勧誘）', '戦争投票1票'] },
+                permissions: ['招待（勧誘）', '加入をかけた勝負の提案', '戦争投票1票'] },
   general:    { label: '武将',     voteWeight: WAR_GENERAL_VOTE_WEIGHT,
-                permissions: [`戦争投票${WAR_GENERAL_VOTE_WEIGHT}票（重い）`] },
+                permissions: ['加入をかけた勝負の提案', `戦争投票${WAR_GENERAL_VOTE_WEIGHT}票（重い）`] },
   member:     { label: '一般信者', voteWeight: 1,
-                permissions: ['戦争投票1票'] },
+                permissions: ['加入をかけた勝負の提案', '戦争投票1票'] },
 };
 const ASSIGNABLE_ROLES = ['executive', 'missionary', 'general', 'member'];
 const roleOf = u => (u?.religionId && ROLES[u.role] ? u.role : (u?.religionId ? 'member' : null));
@@ -91,6 +88,8 @@ const voteWeightOf = u => ROLES[roleOf(u)]?.voteWeight || 1;
 const canApproveApplications = u => ['leader', 'executive'].includes(roleOf(u));
 const canInvite = u => ['leader', 'executive', 'missionary'].includes(roleOf(u));
 const canDeclareWar = u => ['leader', 'executive'].includes(roleOf(u));
+// 加入をかけた勝負は、宗教に所属する全プレイヤーが役職を問わず提案できる
+const canProposeDuel = u => !!u?.religionId;
 
 // ---------- プレイヤーアイコン／宗教バナー設定 ----------
 const ICON_MAX_BYTES = numEnv('ICON_MAX_BYTES', 256 * 1024, 1024, 2 * 1024 * 1024); // デコード後サイズ上限（既定256KB）
@@ -257,7 +256,7 @@ function publicUser(u) {
                               canProposeMerger: r.leaderId === u.id,
                               canUpgradeHolySite: r.leaderId === u.id,
                               canAddDoctrineChapter: r.leaderId === u.id,
-                              canProposeDuel: canInvite(u) }
+                              canProposeDuel: canProposeDuel(u) }
                           : { canApprove: false, canInvite: false, canDeclareWar: false,
                               canAssignRole: false, canSetBanner: false, canProposeMerger: false,
                               canUpgradeHolySite: false, canAddDoctrineChapter: false,
@@ -513,7 +512,6 @@ function finishWar(w, winnerId, note) {
   w.log.push(text); postSystem(text);
   if (winner) addHolyPoints(winner, HOLY_POINTS.warWin, '戦争に勝利'); // 聖地育成
   save(); broadcast('state', {});
-  checkUnification(); // 強制改宗で過半数に達したら即統一勝利
 }
 function resolveRound(w) {
   if (w.status !== 'active') return;
@@ -588,7 +586,6 @@ function resolveRound(w) {
   }
   w.round++; w.roundEndsAt = now() + WAR_VOTE_MS;
   save(); broadcast('state', {}); scheduleWar(w);
-  checkUnification(); // 寝返り工作で過半数に達したら即統一勝利（戦争は打ち切りになる）
 }
 // 脱退・改宗で片側が消えた戦争を終わらせる
 function checkWarsAfterMembershipChange() {
@@ -606,9 +603,7 @@ function checkWarsAfterMembershipChange() {
 // ---------- シーズン制 ----------
 // シーズン期間（既定30日、SEASON_MS で変更可）が終わると、その時点で信者最多の宗教が
 // 優勝して殿堂入りし、全プレイヤーが無所属に戻って次シーズンが始まる。
-// 期間中に全プレイヤーの過半数を集めた宗教は即統一勝利でシーズン終了
-// （ただし人口が SEASON_UNIFICATION_MIN_POPULATION 未満の間は即統一は無効。
-//   序盤に1人で興した宗教が100%になって即終了するのを防ぐため）。
+// 過半数を集めても即終了はしない。優勝は期間終了時点の信者最多で決まる。
 let seasonTimer = null;
 function seasonInfo() {
   const population = db.users.length;
@@ -619,16 +614,11 @@ function seasonInfo() {
              memberCount, share: population ? memberCount / population : 0,
              createdAt: r.createdAt };
   }).sort((a, b) => b.memberCount - a.memberCount || a.createdAt - b.createdAt);
-  const majorityThreshold = Math.floor(population / 2) + 1; // 過半数に必要な信者数
   const top = rankings[0];
-  const leader = top && top.memberCount > 0
-    ? { ...top, neededForUnification: Math.max(0, majorityThreshold - top.memberCount) } : null;
+  const leader = top && top.memberCount > 0 ? top : null;
   return { number: db.season.number, startedAt: db.season.startedAt, endsAt: db.season.endsAt,
            durationMs: SEASON_MS, remainingMs: Math.max(0, db.season.endsAt - now()),
-           population, majorityThreshold,
-           unificationMinPopulation: SEASON_UNIFICATION_MIN_POPULATION,
-           unificationEnabled: population >= SEASON_UNIFICATION_MIN_POPULATION,
-           leader, rankings };
+           population, leader, rankings };
 }
 function scheduleSeason() {
   clearTimeout(seasonTimer);
@@ -638,7 +628,7 @@ function scheduleSeason() {
     if (!checkSeasonExpiry()) scheduleSeason();
   }, wait).unref();
 }
-function endSeason(reason = 'time') {
+function endSeason() {
   const info = seasonInfo();
   const winner = info.leader; // 信者最多（同数なら先に興された宗教）
   const winnerReligion = winner ? religionAny(winner.religionId) : null;
@@ -652,7 +642,7 @@ function endSeason(reason = 'time') {
                    holyLevel: winnerReligion ? holyLevelOf(winnerReligion) : null,
                    doctrineChapterCount: winnerReligion
                      ? 1 + (winnerReligion.doctrineChapters?.length || 0) : null,
-                   reason, startedAt: db.season.startedAt, endedAt: now() };
+                   reason: 'time', startedAt: db.season.startedAt, endedAt: now() };
   db.hallOfFame.push(record);
   // 進行中・準備中の戦争は打ち切り
   for (const w of db.wars) {
@@ -674,9 +664,7 @@ function endSeason(reason = 'time') {
   const finishedNumber = db.season.number;
   db.season = { number: finishedNumber + 1, startedAt: now(), endsAt: now() + SEASON_MS };
   const text = winner
-    ? (reason === 'unification'
-        ? `【シーズン${finishedNumber}】「${winner.name}」が全プレイヤーの過半数（${winner.memberCount}/${info.population}人）を集め、世界を統一しました！「${winner.name}」は殿堂入りです`
-        : `【シーズン${finishedNumber}】期間終了。信者最多の「${winner.name}」（${winner.memberCount}/${info.population}人）が優勝し、殿堂入りしました`) +
+    ? `【シーズン${finishedNumber}】期間終了。信者最多の「${winner.name}」（${winner.memberCount}/${info.population}人）が優勝し、殿堂入りしました` +
       `。全員無所属に戻り、シーズン${db.season.number}が始まります`
     : `【シーズン${finishedNumber}】期間終了。宗教がなかったため優勝者はいません。全員無所属に戻り、シーズン${db.season.number}が始まります`;
   postSystem(text);
@@ -685,18 +673,8 @@ function endSeason(reason = 'time') {
 }
 function checkSeasonExpiry() {
   if (now() < db.season.endsAt) return false;
-  endSeason('time');
+  endSeason();
   return true;
-}
-// 信者の増減のあとに呼ぶ。過半数を集めた宗教があれば即統一勝利でシーズン終了。
-function checkUnification() {
-  if (db.users.length < SEASON_UNIFICATION_MIN_POPULATION) return false;
-  const info = seasonInfo();
-  if (info.leader && info.leader.memberCount >= info.majorityThreshold) {
-    endSeason('unification');
-    return true;
-  }
-  return false;
 }
 
 // ---------- 合併 ----------
@@ -729,7 +707,8 @@ function publicMerger(m) {
 }
 
 // ---------- 加入をかけた勝負 ----------
-// 勧誘の時に、招待できる役職（教主・幹部・布教師）が相手に勝負を提案できる。
+// 勧誘の時に、宗教に所属する全プレイヤーが役職を問わず相手に勝負を提案できる。
+// 無所属は加入先の宗教がないため提案できない。
 // 相手が受けて勝負し、提案側が勝ったら相手は提案側の宗教に加入する
 // （合意の勝負なので強制改宗の拘束は付かない）。相手が勝つか引き分けなら加入なし。
 // 勝負の内容はユーザーが決めた4種: オセロ／チンチロ／将棋／GOLD RUSH AUCTION。
@@ -838,7 +817,6 @@ function finishDuel(d, winnerPlayer, note) {
   const text = `【加入をかけた勝負・${DUEL_GAMES[d.game].label}】${d.resultNote}`;
   if (proposer && target) { postDm(d.proposerId, d.targetId, text); }
   save(); broadcast('state', {});
-  if (d.joined) checkUnification();
 }
 
 const server = http.createServer(async (req, res) => {
@@ -867,7 +845,6 @@ const server = http.createServer(async (req, res) => {
       db.users.push(user);
       const sid = id(); db.sessions[sid] = user.id; save();
       broadcast('system', { text: `${username} が世界に現れました` });
-      checkUnification(); // 人口が下限に達して既存宗教の過半数が有効化される場合がある
       return send(res, 201, { user: publicUser(user) },
         { 'Set-Cookie': sessionCookie(req, sid, 2592000) });
     }
@@ -979,7 +956,7 @@ const server = http.createServer(async (req, res) => {
                         ({ key, label: d.label, maxLevel: d.maxLevel, effectLabel: d.effectLabel })) },
         doctrineConfig: { memberStep: DOCTRINE_CHAPTER_MEMBER_STEP,
                           ageMs: DOCTRINE_CHAPTER_AGE_MS, maxAdditional: DOCTRINE_CHAPTER_MAX },
-        // シーズン（残り時間・順位・統一までの割合）と殿堂入り履歴
+        // シーズン（残り時間・順位）と殿堂入り履歴
         season: seasonInfo(),
         hallOfFame: [...db.hallOfFame].reverse(),
         // 合併提案: 自分が教主の宗教に届いたもの／自分が出したもの
@@ -1014,7 +991,6 @@ const server = http.createServer(async (req, res) => {
       save();
       broadcast('system', { text: `${me.username} が宗教「${name}」を興しました` });
       broadcast('state', {});
-      checkUnification();
       return send(res, 201, { religion: publicReligion(r) });
     }
     if (p === '/api/religions/leave' && req.method === 'POST') {
@@ -1132,7 +1108,6 @@ const server = http.createServer(async (req, res) => {
         addHolyPoints(r, HOLY_POINTS.join, `${applicant.username}が入信`); // 聖地育成
         broadcast('system', { text: `${applicant.username} が「${r.name}」に入信しました` });
       } else a.status = 'rejected';
-      if (appMatch[2] === 'approve') checkUnification();
       save(); broadcast('state', {});
       return send(res, 200, { ok: true });
     }
@@ -1171,7 +1146,6 @@ const server = http.createServer(async (req, res) => {
         addHolyPoints(r, HOLY_POINTS.join, `${me.username}が入信`); // 聖地育成
         broadcast('system', { text: `${me.username} が「${r.name}」に入信しました` });
       } else inv.status = 'declined';
-      if (invMatch[2] === 'accept') checkUnification();
       save(); broadcast('state', {});
       return send(res, 200, { ok: true });
     }
@@ -1309,7 +1283,6 @@ const server = http.createServer(async (req, res) => {
       addHolyPoints(survivor, HOLY_POINTS.merger, `「${absorbed.name}」と合併`); // 聖地育成
       const result = { ok: true, merger: publicMerger(merger), religion: publicReligion(survivor) };
       save(); broadcast('state', {});
-      checkUnification(); // 合併で過半数に達したら即統一勝利
       return send(res, 200, result);
     }
 
@@ -1322,8 +1295,6 @@ const server = http.createServer(async (req, res) => {
       if (!target) return err(res, 404, '相手が見つかりません');
       if (target.id === me.id) return err(res, 400, '自分には勝負を提案できません');
       if (!me.religionId) return err(res, 400, '勝負を提案するには宗教に所属している必要があります');
-      if (!canInvite(me))
-        return err(res, 403, '加入をかけた勝負を提案できるのは教主・幹部・布教師だけです');
       const myReligion = religionById(me.religionId);
       if (myReligion && (myReligion.inviteBlockedUntil || 0) > now())
         return err(res, 403, '戦争を仕掛けて評判が下がっているため、しばらく勧誘（勝負の提案も含む）できません');

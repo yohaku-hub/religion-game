@@ -6,7 +6,7 @@
 //          →戦争投票(最多票で宗教の行動決定、同票は教主優先、時間制限で集計、投票状況は宗教内のみ)
 //          →合併(教主同士の提案/DM通知/拒否/取消/承認で全員移籍・教主は幹部・拘束なし)
 //          →全体チャット分割(勧誘/雑談、システム通知は勧誘チャンネル)
-//          →シーズン制(別サーバー: 過半数で即統一・期間終了で最多優勝・殿堂入り・全員無所属リセット)
+//          →シーズン制(別サーバー: 過半数でも即終了しない・期間終了で最多優勝・殿堂入り・全員無所属リセット)
 //          →聖地育成・教理の深化(別サーバー: 入信/合併/戦争勝利でポイント、施設強化と戦争ボーナス、章の追加条件)
 //          →加入をかけた勝負(別サーバー: オセロ/チンチロ/将棋/GOLD RUSH AUCTION、提案/受諾/拒否/取消、
 //            提案側勝利で加入・拘束なし、相手勝利/引き分けで加入なし、拘束中は提案不可)
@@ -678,12 +678,13 @@ try {
     !r.data.chatMessages.some(m => m.system));
   check('globalMessagesは勧誘チャンネルの互換表示',
     r.data.globalMessages.length === r.data.recruitMessages.length);
-  // シーズン情報が状態に含まれる（本サーバーは期間30日・人口下限10人）
-  check('シーズン情報（残り時間・順位・統一まで）が状態に含まれる',
+  // シーズン情報が状態に含まれる（本サーバーは期間30日）
+  check('シーズン情報（残り時間・順位）が状態に含まれ、即統一の項目はない',
     r.data.season.number === 1 && r.data.season.remainingMs > 0 &&
     r.data.season.rankings.length === r.data.religions.length &&
-    r.data.season.majorityThreshold === Math.floor(r.data.population / 2) + 1 &&
-    r.data.season.leader.neededForUnification >= 0 &&
+    r.data.season.majorityThreshold === undefined &&
+    r.data.season.unificationEnabled === undefined &&
+    r.data.season.leader.neededForUnification === undefined &&
     Array.isArray(r.data.hallOfFame));
 
   // SSE接続確認
@@ -706,12 +707,12 @@ try {
   check('合併提案が保存されている', raw.includes('"mergers"') && raw.includes('"status": "accepted"'));
   check('シーズンと殿堂入りが保存されている', raw.includes('"season"') && raw.includes('"hallOfFame"'));
 
-  // ===== シーズン制（別サーバー: 期間5秒・即統一の人口下限3人） =====
+  // ===== シーズン制（別サーバー: 期間5秒） =====
   const seasonDataFile = path.join(os.tmpdir(), `religion-season-test-${Date.now()}.json`);
   const seasonServer = spawn('node', ['server.js'], {
     cwd: new URL('.', import.meta.url).pathname,
     env: { ...process.env, PORT: '3200', DATA_FILE: seasonDataFile,
-           SEASON_MS: '5000', SEASON_UNIFICATION_MIN_POPULATION: '3' },
+           SEASON_MS: '5000' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   try {
@@ -722,29 +723,35 @@ try {
     const sbId = (await SBb.call('POST', '/api/register', { username: 'シーズンB', password: 'password2' })).data.user.id;
     await SC.call('POST', '/api/register', { username: 'シーズンC', password: 'password3' });
     r = await SA.call('GET', '/api/state');
-    check('シーズン1が始まっている（残り時間・人口下限・統一条件）',
+    check('シーズン1が始まっている（残り時間）',
       r.data.season.number === 1 && r.data.season.remainingMs > 0 &&
-      r.data.season.unificationMinPopulation === 3 && r.data.season.majorityThreshold === 2);
+      r.data.season.majorityThreshold === undefined);
     r = await SA.call('POST', '/api/religions', { name: '統一教', doctrine: '統一する。' });
-    check('シーズン用宗教作成（1/3では統一にならない）', r.status === 201);
+    check('シーズン用宗教作成', r.status === 201);
     r = await SA.call('GET', '/api/state');
-    check('1位と統一までの人数が表示される',
-      r.data.season.leader.name === '統一教' && r.data.season.leader.neededForUnification === 1 &&
+    check('1位が表示される',
+      r.data.season.leader.name === '統一教' &&
       Math.abs(r.data.season.leader.share - 1 / 3) < 0.01);
-    // Bを招待して入信 → 2/3で過半数 → 即統一勝利でシーズン終了
+    // Bを招待して入信 → 2/3で過半数だが、即統一はなくシーズンは続く
     await SA.call('POST', '/api/invites', { toUserId: sbId });
     r = await SBb.call('GET', '/api/state');
     await SBb.call('POST', `/api/invites/${r.data.invites[0].id}/accept`, {});
     r = await SA.call('GET', '/api/state');
-    check('過半数を集めると即統一勝利で次シーズン開始', r.data.season.number === 2);
-    check('統一した宗教が殿堂入りした',
+    check('過半数を集めても即終了せずシーズン1のまま',
+      r.data.season.number === 1 && r.data.hallOfFame.length === 0 &&
+      r.data.me.religionName === '統一教' && r.data.season.leader.memberCount === 2);
+    // 期間終了: 信者最多の統一教（2/3）が優勝して殿堂入り
+    await sleep(r.data.season.remainingMs + 600);
+    r = await SA.call('GET', '/api/state');
+    check('期間終了で次シーズン開始', r.data.season.number === 2);
+    check('期間終了時に信者最多の宗教が優勝して殿堂入り',
       r.data.hallOfFame.length === 1 && r.data.hallOfFame[0].winnerName === '統一教' &&
-      r.data.hallOfFame[0].reason === 'unification' && r.data.hallOfFame[0].memberCount === 2);
+      r.data.hallOfFame[0].reason === 'time' && r.data.hallOfFame[0].memberCount === 2);
     check('シーズン終了で全員無所属・宗教消滅',
       r.data.me.religionName === null && r.data.religions.length === 0);
-    check('統一が勧誘チャンネルにアナウンスされた',
-      r.data.recruitMessages.some(m => m.system && m.text.includes('世界を統一')));
-    // 期間終了: 2宗教が1人ずつ（過半数なし）で期間切れ → 同数なら先に興した方が優勝
+    check('期間終了が勧誘チャンネルにアナウンスされた',
+      r.data.recruitMessages.some(m => m.system && m.text.includes('期間終了')));
+    // 次の期間終了: 2宗教が1人ずつで期間切れ → 同数なら先に興した方が優勝
     await SA.call('POST', '/api/religions', { name: '先行教', doctrine: '先に興す。' });
     await SBb.call('POST', '/api/religions', { name: '後発教', doctrine: '後から興す。' });
     r = await SA.call('GET', '/api/state');
@@ -770,7 +777,6 @@ try {
   const holyServer = spawn('node', ['server.js'], {
     cwd: new URL('.', import.meta.url).pathname,
     env: { ...process.env, PORT: '3201', DATA_FILE: holyDataFile,
-           SEASON_UNIFICATION_MIN_POPULATION: '100',
            DOCTRINE_CHAPTER_MEMBER_STEP: '2', DOCTRINE_CHAPTER_AGE_MS: '3600000',
            WAR_PREP_MS: '300', WAR_VOTE_MS: '10000' },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -984,8 +990,15 @@ try {
     await S.c.call('POST', '/api/applications', { religionId: duelRelId });
     r = await P.c.call('GET', '/api/state');
     await P.c.call('POST', `/api/applications/${r.data.applications[0].id}/approve`, {});
+    r = await Q.c.call('POST', '/api/duels', { toUserId: P.id, game: 'othello' });
+    check('無所属は勝負を提案できない(400)', r.status === 400);
+    r = await S.c.call('GET', '/api/state');
+    check('一般信者も勝負提案権限がある', r.data.me.permissions.canProposeDuel === true);
     r = await S.c.call('POST', '/api/duels', { toUserId: Q.id, game: 'othello' });
-    check('一般信者は勝負を提案できない(403)', r.status === 403);
+    check('一般信者も勝負を提案できる', r.status === 201 && r.data.duel.status === 'pending');
+    const memberDuelId = r.data.duel.id;
+    r = await S.c.call('POST', `/api/duels/${memberDuelId}/cancel`, {});
+    check('一般信者の提案も取り消せる', r.status === 200 && r.data.duel.status === 'cancelled');
     r = await P.c.call('POST', '/api/duels', { toUserId: Q.id, game: 'janken' });
     check('存在しない勝負は400', r.status === 400);
     r = await P.c.call('POST', '/api/duels', { toUserId: Q.id, game: 'othello' });
