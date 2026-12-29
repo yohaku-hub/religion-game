@@ -1,4 +1,4 @@
-// 宗教ゲーム（仮）プレイヤー同士版 第2段階（戦争）＋プレイヤーアイコン＋宗教バナー＋役職・戦争投票＋シーズン制・合併＋聖地育成・教理の深化＋加入をかけた勝負
+// 宗教ゲームプレイヤー同士版 第2段階（戦争）＋プレイヤーアイコン＋宗教バナー＋役職・戦争投票＋シーズン制・合併＋聖地育成・教理の深化＋加入をかけた勝負
 // 依存ゼロ: Node標準ライブラリのみ (http + SSE)。データはJSONファイル保存。
 import http from 'node:http';
 import fs from 'node:fs';
@@ -1460,4 +1460,4 @@ for (const w of db.wars) {
 }
 
 scheduleSeason(); // シーズン終了タイマー（再起動時も残り時間から復旧）
-server.listen(PORT, HOST, () => console.log(`宗教ゲーム（仮） listening on ${HOST}:${PORT}  (data: ${DATA_FILE})`));
+server.listen(PORT, HOST, () => console.log(`宗教ゲーム listening on ${HOST}:${PORT}  (data: ${DATA_FILE})`));

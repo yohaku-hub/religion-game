@@ -1,1 +1,1 @@
-{"description":"宗教ゲーム（仮）プレイヤー同士版（依存ゼロ）","engines":{"node":">=18"},"name":"religion-game","private":true,"scripts":{"start":"node server.js","test":"node test.mjs"},"type":"module","version":"0.1.0"}
+{"description":"宗教ゲームプレイヤー同士版（依存ゼロ）","engines":{"node":">=18"},"name":"religion-game","private":true,"scripts":{"start":"node server.js","test":"node test.mjs"},"type":"module","version":"0.1.0"}
