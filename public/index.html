@@ -171,13 +171,13 @@
 
     <div id="tab-duel" class="card hidden">
       <h3>加入をかけた勝負</h3>
-      <p class="muted">勧誘の時に、教主・幹部・布教師が相手に勝負を提案できます。勝負の内容はオセロ／チンチロ／将棋／GOLD RUSH AUCTIONから提案側が選びます。相手が受けて勝負し、提案側が勝ったら相手は提案側の宗教に加入します（合意の勝負なので強制改宗の拘束は付きません）。相手が勝つか引き分けなら加入はありません（引き分けの扱いは全ゲーム共通で加入なし。改めて提案すれば再戦できます）。強制改宗の拘束中の人には提案できません。提案はDM・勧誘タブのプレイヤー一覧から送れます。</p>
+      <p class="muted">勧誘の時に、宗教に所属する全プレイヤーが役職を問わず相手に勝負を提案できます（無所属は加入先がないため提案できません）。勝負の内容はオセロ／チンチロ／将棋／GOLD RUSH AUCTIONから提案側が選びます。相手が受けて勝負し、提案側が勝ったら相手は提案側の宗教に加入します（合意の勝負なので強制改宗の拘束は付きません）。相手が勝つか引き分けなら加入はありません（引き分けの扱いは全ゲーム共通で加入なし。改めて提案すれば再戦できます）。強制改宗の拘束中の人には提案できません。提案はDM・勧誘タブのプレイヤー一覧から送れます。</p>
       <div id="duel-list"></div>
     </div>
 
     <div id="tab-season" class="card hidden">
-      <h3>シーズンと世界統一</h3>
-      <p class="muted">シーズン期間（既定30日）が終わると、その時点で信者最多の宗教が優勝して殿堂入りし、全員無所属に戻って次のシーズンが始まります。期間中に全プレイヤーの過半数を集めた宗教は、その時点で即統一勝利です（人口が下限人数未満の間は即統一は無効です）。新しい宗教はいつでも興せますが、シーズンの終わりが試合の終わりになります。</p>
+      <h3>シーズン</h3>
+      <p class="muted">シーズン期間（既定30日）が終わると、その時点で信者最多の宗教が優勝して殿堂入りし、全員無所属に戻って次のシーズンが始まります。期間中に過半数を集めても即終了はせず、優勝は期間終了時点の信者最多で決まります。新しい宗教はいつでも興せますが、シーズンの終わりが試合の終わりになります。</p>
       <div id="season-detail"></div>
       <h3>殿堂入り履歴</h3>
       <div id="hall-of-fame"></div>
@@ -274,12 +274,7 @@ function renderSeason() {
   if (!se) { $('#season-info').innerHTML = ''; return; }
   const leader = se.leader;
   const leaderText = leader
-    ? `現在の1位: 「${esc(leader.name)}」信者${leader.memberCount}人（世界の${pct(leader.share)}）` +
-      (se.unificationEnabled
-        ? (leader.neededForUnification > 0
-            ? ` — 統一（過半数${se.majorityThreshold}人）まであと${leader.neededForUnification}人`
-            : ' — 過半数到達！')
-        : ` — 人口${se.unificationMinPopulation}人未満のため即統一はまだ無効（過半数は${se.majorityThreshold}人）`)
+    ? `現在の1位: 「${esc(leader.name)}」信者${leader.memberCount}人（世界の${pct(leader.share)}）`
     : 'まだ宗教がありません';
   $('#season-info').innerHTML = `
     <b>🏆 シーズン${se.number}</b>
@@ -289,13 +284,11 @@ function renderSeason() {
     ${leader ? `<div class="season-bar"><div style="width:${Math.min(100, leader.share * 100)}%"></div></div>` : ''}`;
   $('#season-detail').innerHTML = `
     <p>シーズン${se.number} — 終了まで <span data-season-ends="${se.endsAt}">${fmtRemaining(se.remainingMs)}</span>
-    （${new Date(se.endsAt).toLocaleString('ja-JP')} 終了予定）／人口 ${se.population}人／
-    統一に必要な信者数 ${se.majorityThreshold}人（過半数）${se.unificationEnabled ? '' : `／即統一は人口${se.unificationMinPopulation}人から有効`}</p>
+    （${new Date(se.endsAt).toLocaleString('ja-JP')} 終了予定）／人口 ${se.population}人</p>
     <h4>現在の順位</h4>
-    ${se.rankings.length ? `<table class="roles"><tr><th>順位</th><th>宗教</th><th>信者</th><th>割合</th><th>統一まで</th></tr>
+    ${se.rankings.length ? `<table class="roles"><tr><th>順位</th><th>宗教</th><th>信者</th><th>割合</th></tr>
       ${se.rankings.map((r, i) => `<tr><td>${i + 1}</td><td>${bannerSmHtml(r.banner)}${esc(r.name)}<span class="muted">（教主: ${esc(r.leaderName)}）</span></td>
-        <td>${r.memberCount}人</td><td>${pct(r.share)}</td>
-        <td>${Math.max(0, se.majorityThreshold - r.memberCount)}人</td></tr>`).join('')}</table>`
+        <td>${r.memberCount}人</td><td>${pct(r.share)}</td></tr>`).join('')}</table>`
       : '<p class="muted">まだ宗教がありません。</p>'}`;
   const hall = state.hallOfFame || [];
   $('#hall-of-fame').innerHTML = hall.length
@@ -677,7 +670,7 @@ function renderDuels() {
       ${d.resultNote ? `<p>🏁 ${esc(d.resultNote)}</p>` : ''}
       ${d.state?.log?.length ? `<div class="war-log">${d.state.log.slice(-12).map(esc).join('\n')}</div>` : ''}
     </div>`;
-  }).join('') : '<p class="muted">勝負はまだありません。DM・勧誘タブのプレイヤー一覧から、加入をかけた勝負を提案できます（教主・幹部・布教師のみ）。</p>';
+  }).join('') : '<p class="muted">勝負はまだありません。DM・勧誘タブのプレイヤー一覧から、加入をかけた勝負を提案できます（宗教に所属する全プレイヤー）。</p>';
 }
 
 function renderDm() {
